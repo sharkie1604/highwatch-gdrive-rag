@@ -79,8 +79,9 @@
       grid-template-columns: 1fr;
       gap: 20px;
     }
+    .grid > * { min-width: 0; }
     @media (min-width: 900px) {
-      .grid { grid-template-columns: 1fr 1.15fr; align-items: start; }
+      .grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; }
     }
 
     .card {
@@ -273,6 +274,11 @@
     .scores { color: var(--muted); font-weight: 500; font-size: 0.74rem; }
     .snippet { color: #cbd5e1; white-space: pre-wrap; }
     .muted-empty { padding: 12px; color: var(--muted); font-size: 0.8rem; }
+    .error-banner, #jobStatusLine {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     .error-banner {
       margin-top: 10px;
       padding: 8px 12px;

@@ -1,5 +1,7 @@
 # Highwatch AI — RAG + Google Drive Platform
 
+**Demo Video:** (`docs/demo.mp4`)
+
 A production-minded Retrieval-Augmented Generation (RAG) platform that connects to Google Drive via **one-click OAuth 2.0** (scanning your entire Drive with zero folder IDs — or an optional `GDRIVE_FOLDER_ID` — while also supporting **Service Account** and **`LOCAL_DRIVE_DIR`**), extracts `.pdf`, `.docx`, Google Docs, and `.txt` files with per-file fault isolation, indexes overlapping chunks into **OpenSearch** (Lucene HNSW k-NN + BM25 hybrid search), and serves grounded, cited answers via **FastAPI**, **Ollama** (`nomic-embed-text` + `llama3.1:8b`), and an XSS-safe web dashboard.
 
 ## Evaluation Tier Checklist
