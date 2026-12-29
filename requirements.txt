@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+httpx
+numpy
+pymupdf
+python-docx
+google-api-python-client
+google-auth
+opensearch-py
+python-dotenv
+pytest
+pytest-asyncio

@@ -1,0 +1,29 @@
+# Python virtual environments & bytecode
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS metadata
+.DS_Store
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+credentials/
+*service_account*.json
+
+# Local runtime & sample data
+data/
+sample_data/
+
+# Local agent context & docs
+AGENTS.md
+MEMORY.md
+NOTES.md
+INTERVIEW.md
+.agent/
+.agents/
+.antigravity/
+*.rules.md
