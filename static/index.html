@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Highwatch AI — Google Drive RAG</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162032;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-text: #34d399;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-text: #fbbf24;
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --err-text: #f87171;
+      --info-bg: rgba(56, 189, 248, 0.14);
+      --info-text: #7dd3fc;
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 45%);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .container { max-width: 1040px; margin: 0 auto; }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 20px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 20px;
+    }
+
+    .brand { display: flex; flex-direction: column; gap: 2px; }
+    .brand h1 { margin: 0; font-size: 1.25rem; font-weight: 700; letter-spacing: -0.01em; }
+    .brand span { font-size: 0.8rem; color: var(--muted); }
+
+    .status-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok-text); border-color: rgba(52, 211, 153, 0.35); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn-text); border-color: rgba(251, 191, 36, 0.35); }
+    .pill.err { background: var(--err-bg); color: var(--err-text); border-color: rgba(248, 113, 113, 0.35); }
+    .pill.info { background: var(--info-bg); color: var(--info-text); border-color: rgba(125, 211, 252, 0.35); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+    }
+    @media (min-width: 900px) {
+      .grid { grid-template-columns: 1fr 1.15fr; align-items: start; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .card-header h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      font-family: var(--font);
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 9px 14px;
+      background: var(--accent);
+      color: #082f49;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .stat-chip {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .stat-chip .label { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-chip .val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; }
+
+    .section-title {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin: 16px 0 8px;
+    }
+
+    .scroll-box {
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-alt);
+    }
+
+    .warning-item, .doc-item {
+      padding: 8px 12px;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+      font-size: 0.8rem;
+    }
+    .warning-item:last-child, .doc-item:last-child { border-bottom: none; }
+    .doc-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .doc-meta { min-width: 0; }
+    .doc-name { font-weight: 600; word-break: break-word; }
+    .doc-sub { color: var(--muted); font-size: 0.73rem; margin-top: 2px; }
+
+    .filters {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .filter-group { display: flex; flex-direction: column; gap: 4px; }
+    .filter-group label { font-size: 0.74rem; color: var(--muted); }
+    select, input[type="text"], textarea {
+      width: 100%;
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: var(--font);
+      font-size: 0.85rem;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus {
+      outline: 2px solid rgba(56, 189, 248, 0.45);
+      border-color: var(--accent);
+    }
+    textarea { resize: vertical; min-height: 76px; }
+
+    .checkboxes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 12px;
+      font-size: 0.82rem;
+      color: var(--text);
+    }
+    .checkboxes label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+    .ask-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 10px; }
+    .hint { font-size: 0.75rem; color: var(--muted); }
+
+    .answer-box {
+      margin-top: 16px;
+      padding: 14px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .answer-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .answer-text { white-space: pre-wrap; font-size: 0.9rem; margin: 0 0 12px; }
+
+    .source-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .source-pill {
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--info-text);
+    }
+
+    details {
+      margin-top: 8px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+    summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+    .chunk-card {
+      margin-top: 8px;
+      padding: 10px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(51, 65, 85, 0.8);
+      font-size: 0.79rem;
+    }
+    .chunk-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+      color: var(--info-text);
+      font-weight: 600;
+    }
+    .scores { color: var(--muted); font-weight: 500; font-size: 0.74rem; }
+    .snippet { color: #cbd5e1; white-space: pre-wrap; }
+    .muted-empty { padding: 12px; color: var(--muted); font-size: 0.8rem; }
+    .error-banner {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--err-bg);
+      color: var(--err-text);
+      font-size: 0.82rem;
+      border: 1px solid rgba(248, 113, 113, 0.3);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>Highwatch AI — Google Drive RAG</h1>
+        <span>Incremental Sync &middot; Hybrid OpenSearch k-NN + BM25 &middot; Two-Tier Caching</span>
+      </div>
+      <div class="status-pills">
+        <span class="pill info" id="syncVersionPill">Sync v0</span>
+        <span class="pill" id="chunkCountPill">0 Chunks Indexed</span>
+        <span class="pill ok" id="backendPill">Checking...</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <div class="card-header">
+          <h2>Google Drive Sync &amp; Ingestion Monitor</h2>
+          <button id="syncBtn" type="button">Sync Google Drive</button>
+        </div>
+
+        <div id="jobStatusLine" class="hint">No sync job run yet.</div>
+
+        <div class="stats-row">
+          <div class="stat-chip"><div class="label">Discovered</div><div class="val" id="statDiscovered">0</div></div>
+          <div class="stat-chip"><div class="label">Added</div><div class="val" id="statAdded">0</div></div>
+          <div class="stat-chip"><div class="label">Updated</div><div class="val" id="statUpdated">0</div></div>
+          <div class="stat-chip"><div class="label">Deleted</div><div class="val" id="statDeleted">0</div></div>
+          <div class="stat-chip"><div class="label">Unchanged</div><div class="val" id="statUnchanged">0</div></div>
+          <div class="stat-chip"><div class="label">Skipped</div><div class="val" id="statSkipped">0</div></div>
+        </div>
+
+        <div id="syncError"></div>
+
+        <div class="section-title">Warnings &amp; Skipped Files (<span id="warningCount">0</span>)</div>
+        <div class="scroll-box" id="warningsList">
+          <div class="muted-empty">No warnings recorded.</div>
+        </div>
+
+        <div class="section-title">Synced Documents (<span id="docCount">0</span>)</div>
+        <div class="scroll-box" id="docsList">
+          <div class="muted-empty">No documents tracked yet.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Grounded RAG Q&amp;A</h2>
+        </div>
+
+        <div class="filters">
+          <div class="filter-group">
+            <label for="folderFilter">Folder</label>
+            <select id="folderFilter">
+              <option value="">All Folders</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fileNameFilter">File Name (exact, optional)</label>
+            <input id="fileNameFilter" type="text" placeholder="e.g. Refund_Policy.pdf" />
+          </div>
+        </div>
+
+        <div class="checkboxes">
+          <label><input type="checkbox" id="excludeArchive" checked /> Exclude Archive</label>
+          <label><input type="checkbox" id="excludeRestricted" checked /> Exclude Restricted</label>
+        </div>
+
+        <textarea id="questionInput" placeholder="Ask a question grounded in your synced Google Drive documents..."></textarea>
+        <div class="ask-actions">
+          <span class="hint">Press Enter to ask &middot; Shift+Enter for newline</span>
+          <button id="askBtn" type="button">Ask</button>
+        </div>
+
+        <div id="askError"></div>
+        <div id="answerContainer"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    "use strict";
+
+    function esc(s) {
+      return String(s === null || s === undefined ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    let pollTimer = null;
+
+    function statusClass(status) {
+      if (status === "indexed" || status === "completed" || status === "ok" || status === "green") return "ok";
+      if (status === "skipped" || status === "duplicate" || status === "yellow" || status === "queued" || status === "running") return "warn";
+      return "err";
+    }
+
+    async function fetchHealth() {
+      try {
+        const res = await fetch("/health");
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById("syncVersionPill").textContent = "Sync v" + data.sync_version;
+        document.getElementById("chunkCountPill").textContent = data.indexed_chunks + " Chunks Indexed";
+        const vs = data.vector_store || {};
+        const backendEl = document.getElementById("backendPill");
+        const mode = data.fake_models ? " (fake)" : "";
+        backendEl.textContent = (vs.backend || "store") + ": " + (vs.status || "unknown") + mode;
+        backendEl.className = "pill " + statusClass(vs.status || "unknown");
+      } catch (e) {
+        const backendEl = document.getElementById("backendPill");
+        backendEl.textContent = "API unreachable";
+        backendEl.className = "pill err";
+      }
+    }
+
+    function renderJob(job) {
+      const statusEl = document.getElementById("jobStatusLine");
+      const errEl = document.getElementById("syncError");
+      errEl.innerHTML = "";
+      if (!job) {
+        statusEl.textContent = "No sync job run yet.";
+        return;
+      }
+      statusEl.innerHTML =
+        'Job <strong>' + esc(job.job_id) + '</strong> &middot; ' +
+        '<span class="pill ' + statusClass(job.status) + '">' + esc(job.status) + '</span>';
+      document.getElementById("statDiscovered").textContent = job.total_discovered || 0;
+      document.getElementById("statAdded").textContent = job.added || 0;
+      document.getElementById("statUpdated").textContent = job.updated || 0;
+      document.getElementById("statDeleted").textContent = job.deleted || 0;
+      document.getElementById("statUnchanged").textContent = job.unchanged || 0;
+      document.getElementById("statSkipped").textContent = job.skipped || 0;
+
+      if (job.error) {
+        errEl.innerHTML = '<div class="error-banner">' + esc(job.error) + '</div>';
+      }
+
+      const warnings = Array.isArray(job.warnings) ? job.warnings : [];
+      document.getElementById("warningCount").textContent = warnings.length;
+      const wList = document.getElementById("warningsList");
+      if (!warnings.length) {
+        wList.innerHTML = '<div class="muted-empty">No warnings recorded.</div>';
+      } else {
+        wList.innerHTML = warnings.map(function (w) {
+          const label = w.folder ? (w.folder + "/" + w.file_name) : w.file_name;
+          return (
+            '<div class="warning-item">' +
+              '<span class="pill ' + statusClass(w.status || "skipped") + '">' + esc(w.status || "skipped") + '</span> ' +
+              '<strong>' + esc(label) + '</strong>' +
+              '<div class="doc-sub">' + esc(w.warning || w.reason || "") + '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+    }
+
+    async function fetchDocuments() {
+      try {
+        const res = await fetch("/documents");
+        if (!res.ok) return;
+        const data = await res.json();
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        document.getElementById("docCount").textContent = docs.length;
+        document.getElementById("syncVersionPill").textContent = "Sync v" + data.sync_version;
+        document.getElementById("chunkCountPill").textContent = data.total_chunks + " Chunks Indexed";
+
+        const folderSelect = document.getElementById("folderFilter");
+        const prevFolder = folderSelect.value;
+        const folders = Array.from(new Set(docs.map(function (d) { return d.folder; }).filter(Boolean))).sort();
+        folderSelect.innerHTML = '<option value="">All Folders</option>' +
+          folders.map(function (f) {
+            const sel = f === prevFolder ? " selected" : "";
+            return '<option value="' + esc(f) + '"' + sel + '>' + esc(f) + '</option>';
+          }).join("");
+
+        const docsEl = document.getElementById("docsList");
+        if (!docs.length) {
+          docsEl.innerHTML = '<div class="muted-empty">No documents tracked yet.</div>';
+          return;
+        }
+        docsEl.innerHTML = docs.map(function (d) {
+          const folderBadge = d.folder ? '<span class="pill">' + esc(d.folder) + '</span> ' : "";
+          const warnLine = d.warning ? '<div class="doc-sub">' + esc(d.warning) + '</div>' : "";
+          return (
+            '<div class="doc-item">' +
+              '<div class="doc-meta">' +
+                '<div class="doc-name">' + folderBadge + esc(d.file_name) + '</div>' +
+                '<div class="doc-sub">' + esc(d.chunk_count) + ' chunk(s) &middot; ' + esc(d.mime_type || "") + '</div>' +
+                warnLine +
+              '</div>' +
+              '<span class="pill ' + statusClass(d.status) + '">' + esc(d.status) + '</span>' +
+            '</div>'
+          );
+        }).join("");
+      } catch (e) {
+        // Keep current UI state on transient error
+      }
+    }
+
+    async function fetchLatestJob() {
+      try {
+        const res = await fetch("/sync-status/latest");
+        if (!res.ok) return;
+        const data = await res.json();
+        renderJob(data.job);
+        if (data.job && (data.job.status === "queued" || data.job.status === "running")) {
+          startPolling(data.job.job_id);
+        }
+      } catch (e) {
+        // Ignore on initial load
+      }
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      document.getElementById("syncBtn").disabled = false;
+    }
+
+    function startPolling(jobId) {
+      stopPolling();
+      document.getElementById("syncBtn").disabled = true;
+      pollTimer = setInterval(async function () {
+        try {
+          const res = await fetch("/sync-status/" + encodeURIComponent(jobId));
+          if (!res.ok) {
+            stopPolling();
+            return;
+          }
+          const job = await res.json();
+          renderJob(job);
+          if (job.status === "completed" || job.status === "failed") {
+            stopPolling();
+            await fetchDocuments();
+            await fetchHealth();
+          }
+        } catch (e) {
+          stopPolling();
+        }
+      }, 800);
+    }
+
+    document.getElementById("syncBtn").addEventListener("click", async function () {
+      const btn = document.getElementById("syncBtn");
+      const errEl = document.getElementById("syncError");
+      errEl.innerHTML = "";
+      btn.disabled = true;
+      try {
+        const res = await fetch("/sync-drive", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          errEl.innerHTML = '<div class="error-banner">' + esc(data.detail || "Sync failed to start") + '</div>';
+          btn.disabled = false;
+          return;
+        }
+        renderJob(data.job);
+        if (data.job && (data.job.status === "completed" || data.job.status === "failed")) {
+          btn.disabled = false;
+          await fetchDocuments();
+          await fetchHealth();
+        } else {
+          startPolling(data.job_id);
+        }
+      } catch (e) {
+        errEl.innerHTML = '<div class="error-banner">' + esc(e.message || "Network error") + '</div>';
+        btn.disabled = false;
+      }
+    });
+
+    async function submitAsk() {
+      const q = document.getElementById("questionInput").value.trim();
+      const errEl = document.getElementById("askError");
+      const outEl = document.getElementById("answerContainer");
+      const btn = document.getElementById("askBtn");
+      errEl.innerHTML = "";
+      if (q.length < 2) {
+        errEl.innerHTML = '<div class="error-banner">Please enter a question (at least 2 characters).</div>';
+        return;
+      }
+
+      const payload = { query: q };
+      const folder = document.getElementById("folderFilter").value;
+      if (folder) payload.folder = folder;
+      const fileName = document.getElementById("fileNameFilter").value.trim();
+      if (fileName) payload.file_name = fileName;
+      const excl = [];
+      if (document.getElementById("excludeArchive").checked) excl.push("Archive");
+      if (document.getElementById("excludeRestricted").checked) excl.push("Restricted");
+      if (excl.length) payload.exclude_folders = excl;
+
+      btn.disabled = true;
+      outEl.innerHTML = '<div class="answer-box"><span class="hint">Searching and generating answer...</span></div>';
+      try {
+        const res = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          outEl.innerHTML = "";
+          const msg = Array.isArray(data.detail)
+            ? data.detail.map(function (item) { return item.msg || String(item); }).join("; ")
+            : (data.detail || "Request failed");
+          errEl.innerHTML = '<div class="error-banner">' + esc(msg) + '</div>';
+          return;
+        }
+
+        const groundedBadge = data.grounded
+          ? '<span class="pill ok">Grounded</span>'
+          : '<span class="pill warn">Not Found in Drive</span>';
+        const cacheBadge = data.cached
+          ? '<span class="pill info">&#9889; Cache Hit</span>'
+          : '<span class="pill">Fresh</span>';
+        const syncBadge = '<span class="pill">Sync v' + esc(data.sync_version) + '</span>';
+
+        const sourcesHtml = (data.sources && data.sources.length)
+          ? '<div class="source-pills">' + data.sources.map(function (src) {
+              return '<span class="source-pill">' + esc(src) + '</span>';
+            }).join("") + '</div>'
+          : "";
+
+        const citations = Array.isArray(data.citations) ? data.citations : [];
+        const citationsHtml = citations.length
+          ? '<details><summary>Retrieved Chunks &amp; Hybrid Scores (' + citations.length + ')</summary>' +
+            citations.map(function (c) {
+              return (
+                '<div class="chunk-card">' +
+                  '<div class="chunk-head">' +
+                    '<span>' + esc(c.source_label || c.file_name) + ' &middot; chunk ' + esc(c.chunk_index) + '</span>' +
+                    '<span class="scores">hybrid ' + esc(c.score) + ' | dense ' + esc(c.dense_score) + ' | bm25 ' + esc(c.bm25_score) + '</span>' +
+                  '</div>' +
+                  '<div class="snippet">' + esc(c.snippet) + '</div>' +
+                '</div>'
+              );
+            }).join("") +
+            '</details>'
+          : "";
+
+        outEl.innerHTML =
+          '<div class="answer-box">' +
+            '<div class="answer-badges">' + groundedBadge + cacheBadge + syncBadge + '</div>' +
+            '<p class="answer-text">' + esc(data.answer) + '</p>' +
+            sourcesHtml +
+            citationsHtml +
+          '</div>';
+      } catch (e) {
+        outEl.innerHTML = "";
+        errEl.innerHTML = '<div class="error-banner">' + esc(e.message || "Network error") + '</div>';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById("askBtn").addEventListener("click", submitAsk);
+    document.getElementById("questionInput").addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        submitAsk();
+      }
+    });
+
+    fetchHealth();
+    fetchLatestJob();
+    fetchDocuments();
+  </script>
+</body>
+</html>
