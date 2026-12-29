@@ -113,6 +113,38 @@
     }
     button:hover:not(:disabled) { background: var(--accent-hover); }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.btn-secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 11px;
+      font-size: 0.78rem;
+    }
+    button.btn-secondary:hover:not(:disabled) { background: #263449; }
+
+    .conn-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .conn-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .conn-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ok-banner {
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--ok-bg);
+      color: var(--ok-text);
+      font-size: 0.82rem;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
 
     .stats-row {
       display: grid;
@@ -273,6 +305,15 @@
           <button id="syncBtn" type="button">Sync Google Drive</button>
         </div>
 
+        <div id="authNotice"></div>
+        <div class="conn-bar" id="driveConnBar">
+          <div class="conn-info">
+            <div id="connBadgeWrap"><span class="pill">Checking Drive connection...</span></div>
+            <div class="hint" id="connHint"></div>
+          </div>
+          <div class="conn-actions" id="connActions"></div>
+        </div>
+
         <div id="jobStatusLine" class="hint">No sync job run yet.</div>
 
         <div class="stats-row">
@@ -345,6 +386,87 @@
     }
 
     let pollTimer = null;
+    let driveCanSync = true;
+
+    function handleAuthQueryParams() {
+      const params = new URLSearchParams(window.location.search);
+      const authStatus = params.get("auth");
+      const authError = params.get("auth_error");
+      const noticeEl = document.getElementById("authNotice");
+      if (authStatus === "connected") {
+        noticeEl.innerHTML = '<div class="ok-banner">Google Drive connected successfully. Click &ldquo;Sync Google Drive&rdquo; to index your files.</div>';
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else if (authError) {
+        noticeEl.innerHTML = '<div class="error-banner">Google Drive authorization failed: ' + esc(authError) + '</div>';
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    }
+
+    async function fetchAuthStatus() {
+      const badgeWrap = document.getElementById("connBadgeWrap");
+      const hintEl = document.getElementById("connHint");
+      const actionsEl = document.getElementById("connActions");
+      const syncBtn = document.getElementById("syncBtn");
+      try {
+        const res = await fetch("/auth/google/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const scopeLabel = data.folder_scope === "entire_drive"
+          ? "Entire Drive"
+          : ("Folder " + data.folder_scope);
+
+        actionsEl.innerHTML = "";
+        hintEl.textContent = "";
+
+        if (data.local_mode) {
+          driveCanSync = true;
+          badgeWrap.innerHTML = '<span class="pill info">Local Folder Mode</span>';
+          hintEl.textContent = "Syncing from LOCAL_DRIVE_DIR mirror.";
+        } else if (data.connected && data.auth_mode === "oauth") {
+          driveCanSync = true;
+          badgeWrap.innerHTML = '<span class="pill ok">Google Drive Connected (' + esc(scopeLabel) + ')</span>';
+          hintEl.textContent = "OAuth 2.0 token saved locally with auto-refresh.";
+          actionsEl.innerHTML = '<button id="disconnectBtn" type="button" class="btn-secondary">Disconnect</button>';
+          document.getElementById("disconnectBtn").addEventListener("click", disconnectGoogleDrive);
+        } else if (data.connected && data.auth_mode === "service_account") {
+          driveCanSync = true;
+          badgeWrap.innerHTML = '<span class="pill ok">Service Account Connected</span>';
+          hintEl.textContent = "Scope: " + scopeLabel;
+        } else {
+          driveCanSync = false;
+          badgeWrap.innerHTML = '<span class="pill warn">Google Drive Not Connected</span>';
+          if (data.oauth_client_configured) {
+            hintEl.textContent = "Authorize once to scan " + scopeLabel + " (read-only).";
+            actionsEl.innerHTML = '<button id="connectBtn" type="button">Connect Google Drive</button>';
+            document.getElementById("connectBtn").addEventListener("click", function () {
+              window.location.href = "/auth/google/login";
+            });
+          } else {
+            hintEl.textContent = "Place credentials/oauth_client.json to enable one-click login.";
+          }
+        }
+        if (pollTimer === null) {
+          syncBtn.disabled = !driveCanSync;
+        }
+      } catch (e) {
+        badgeWrap.innerHTML = '<span class="pill err">Auth status unavailable</span>';
+      }
+    }
+
+    async function disconnectGoogleDrive() {
+      const noticeEl = document.getElementById("authNotice");
+      try {
+        const res = await fetch("/auth/google/disconnect", { method: "POST" });
+        if (!res.ok) {
+          noticeEl.innerHTML = '<div class="error-banner">Failed to disconnect Google Drive.</div>';
+          return;
+        }
+        noticeEl.innerHTML = '<div class="ok-banner">Google Drive disconnected.</div>';
+        await fetchAuthStatus();
+      } catch (e) {
+        noticeEl.innerHTML = '<div class="error-banner">' + esc(e.message || "Network error") + '</div>';
+      }
+    }
 
     function statusClass(status) {
       if (status === "indexed" || status === "completed" || status === "ok" || status === "green") return "ok";
@@ -474,7 +596,7 @@
         clearInterval(pollTimer);
         pollTimer = null;
       }
-      document.getElementById("syncBtn").disabled = false;
+      document.getElementById("syncBtn").disabled = !driveCanSync;
     }
 
     function startPolling(jobId) {
@@ -620,6 +742,8 @@
       }
     });
 
+    handleAuthQueryParams();
+    fetchAuthStatus();
     fetchHealth();
     fetchLatestJob();
     fetchDocuments();

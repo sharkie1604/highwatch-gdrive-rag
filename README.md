@@ -12,7 +12,7 @@ A production-minded Retrieval-Augmented Generation (RAG) platform that syncs doc
 | **Must Have** | FastAPI service & UI | ✅ | `/sync-drive`, `/sync-status/{job_id}`, `/documents`, `/ask`, `/health`, Swagger `/docs`, and zero-CDN dashboard (`static/index.html`). |
 | **Strong Candidate** | Per-file fault isolation & structured warnings | ✅ | Corrupt, encrypted, scanned/image-only, empty, and unsupported files log structured warnings and never crash a sync job. |
 | **Strong Candidate** | SHA-256 content-hash deduplication | ✅ | Identical files under different names/folders (e.g., `Archive/Copy of security steps FINAL(2).txt` vs `SOPs/IT_Security_SOP.txt`) are skipped before embedding. |
-| **Strong Candidate** | Automated test suite | ✅ | 20 passing unit, integration, and self-contained end-to-end tests (`pytest -q`), zero external network required. |
+| **Strong Candidate** | Automated test suite | ✅ | 22 passing unit, integration, and self-contained end-to-end tests (`pytest -q`), zero external network required. |
 | **Exceptional** | **Incremental Sync** | ✅ | Compares `modified_time`, folder/name, and SHA-256 `content_hash`; deletes chunks for removed files; skips unchanged files (0 re-embedding calls on no-op syncs). |
 | **Exceptional** | **Two-Tier Sync-Versioned Caching** | ✅ | Tier 1 LRU caches `(model, normalized_query)` embeddings across syncs; Tier 2 LRU caches `(normalized_query, canonical_filters, top_k, sync_version)` answers and auto-invalidates on index changes. |
 | **Exceptional** | **Metadata Pre-Filtering** | ✅ | `folder`, `folders`, `exclude_folders`, `file_name`, `mime_type`, `doc_id`, and `source` filters are pushed directly inside OpenSearch k-NN and BM25 queries before top-`k` ranking. |
@@ -138,31 +138,53 @@ Every file is processed inside an isolated fault boundary so bad inputs record s
   ollama pull llama3.1:8b
   ```
 
-### Option A — Connect Real Google Drive (Service Account)
+### Option A — One-Click OAuth 2.0 (Recommended — Authorize Once, Scan Entire Drive)
+Connect your Google Drive straight from the dashboard with no folder ID copy-pasting:
 1. In **Google Cloud Console**, create/select a project and enable the **Google Drive API**.
-2. Go to **IAM & Admin → Service Accounts**, create a service account, open **Keys → Add Key → Create new key (JSON)**, and save it to `credentials/service_account.json` (gitignored).
-3. Open your target root folder in Google Drive and share it with the service account's `client_email` (from the JSON file) as **Viewer**.
-4. Copy the folder ID from the Drive URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
-5. Copy `.env.example` to `.env` and set:
+2. Go to **APIs & Services → OAuth consent screen**: choose **External**, fill in app name/email, add the scope `.../auth/drive.readonly`, and add your Google account under **Test users**.
+3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+   - Choose **Web application** (recommended for exact redirect URI control).
+   - Under **Authorized redirect URIs**, add: `http://localhost:8000/auth/google/callback`
+   - Download the JSON file and save it to `credentials/oauth_client.json` (gitignored).
+4. Copy `.env.example` to `.env` (defaults already work out of the box):
    ```env
+   GDRIVE_AUTH_MODE=auto
+   GDRIVE_OAUTH_CLIENT_FILE=credentials/oauth_client.json
+   GDRIVE_TOKEN_FILE=data/gdrive_token.json
+   OAUTH_REDIRECT_URI=http://localhost:8000/auth/google/callback
+   GDRIVE_FOLDER_ID=
+   GDRIVE_MAX_FILES=200
+   LOCAL_DRIVE_DIR=
+   ```
+5. Start the app (Option C or D), open `http://localhost:8000`, click **Connect Google Drive**, authorize once in your browser, and click **Sync Google Drive**. The refreshable token is saved atomically to `data/gdrive_token.json` (`0600` permissions; writable inside Docker while `./credentials` stays read-only).
+
+*(Leave `GDRIVE_FOLDER_ID` blank to scan your entire Drive while preserving immediate parent folder labels like `Policies`, `Archive`, and `Restricted`, or set a specific folder ID to scope sync to one folder tree.)*
+
+### Option B — Service Account (Headless / CI / Server Deployments)
+1. In **Google Cloud Console**, enable the **Google Drive API**.
+2. Go to **IAM & Admin → Service Accounts**, create a service account, open **Keys → Add Key → Create new key (JSON)**, and save it to `credentials/service_account.json` (gitignored).
+3. Share your target Google Drive folder(s) with the service account's `client_email` as **Viewer**.
+4. In `.env`, set:
+   ```env
+   GDRIVE_AUTH_MODE=service_account
    GDRIVE_SERVICE_ACCOUNT_FILE=credentials/service_account.json
-   GDRIVE_FOLDER_ID=<FOLDER_ID>
+   GDRIVE_FOLDER_ID=<OPTIONAL_FOLDER_ID>
    LOCAL_DRIVE_DIR=
    ```
 
-### Option B — Docker Compose (Recommended Full Stack)
+### Option C — Docker Compose (Recommended Full Stack)
 ```bash
 cp .env.example .env
-# Edit .env with your GDRIVE_FOLDER_ID (or set LOCAL_DRIVE_DIR if using a mounted folder)
+# Drop credentials/oauth_client.json (or service_account.json) into ./credentials/
 docker compose up --build
 ```
 - **Web Dashboard:** `http://localhost:8000`
 - **Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
 - **OpenSearch Health:** `http://localhost:9200/_cluster/health`
 
-`docker-compose.yml` starts single-node OpenSearch 2.17.1 with a healthcheck before booting the API container, bridges Ollama via `http://host.docker.internal:11434`, mounts `./credentials:/app/credentials:ro`, and persists state in `./data` and the `opensearch-data` volume.
+`docker-compose.yml` starts single-node OpenSearch 2.17.1 with a healthcheck before booting the API container, bridges Ollama via `http://host.docker.internal:11434`, mounts `./credentials:/app/credentials:ro`, and persists SQLite state + OAuth tokens in writable `./data` and vectors in `opensearch-data`.
 
-### Option C — Local Python Run (with OpenSearch in Docker)
+### Option D — Local Python Run (with OpenSearch in Docker)
 ```bash
 docker compose up -d opensearch
 
@@ -171,7 +193,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Configure GDRIVE_FOLDER_ID (or LOCAL_DRIVE_DIR=/path/to/local/folder for offline demos)
+# Place credentials/oauth_client.json (or set LOCAL_DRIVE_DIR=/path/to/folder for offline demos)
 uvicorn api.main:app --reload
 ```
 *(For rapid offline demos with zero external services, set `FAKE_MODELS=1 USE_MEMORY_STORE=1 LOCAL_DRIVE_DIR=/path/to/folder`.)*
@@ -184,7 +206,11 @@ uvicorn api.main:app --reload
 | :--- | :--- | :--- |
 | `GET /` | Web dashboard (`static/index.html`) | `200`, `404` |
 | `GET /health` | Service, OpenSearch, `sync_version`, chunk count, and cache metrics | `200` |
-| `POST /sync-drive` | Trigger async single-flight sync (`?wait=true` blocks until completion) | `202` (async), `200` (`wait=true`), `400` (missing config) |
+| `GET /auth/google/status` | Active Drive auth mode, connection status, and folder scope | `200` |
+| `GET /auth/google/login` | Start Google OAuth 2.0 consent flow (CSRF `state` protected) | `302`, `400` (missing client JSON) |
+| `GET /auth/google/callback` | Exchange auth `code`, store refreshable token (`0600`), redirect to UI | `302`, `400` (bad state/code) |
+| `POST /auth/google/disconnect` | Remove saved OAuth token and clear cached Drive connector | `200` |
+| `POST /sync-drive` | Trigger async single-flight sync (`?wait=true` blocks until completion) | `202` (async), `200` (`wait=true`), `400` (not connected) |
 | `GET /sync-status/latest` | Latest sync job record and current `sync_version` | `200` |
 | `GET /sync-status/{job_id}` | Poll specific sync job status, counters, and warnings | `200`, `404` |
 | `GET /documents` | List tracked documents (`?status=indexed\|skipped\|duplicate\|error`) | `200` |
@@ -426,14 +452,14 @@ The automated suite runs completely offline (`FAKE_MODELS=1`, `USE_MEMORY_STORE=
 .venv/bin/pytest -q
 ```
 
-**Result:** **20 passed in 0.98s** (zero failures, zero skipped tests).
+**Result:** **22 passed in 1.06s** (zero failures, zero skipped tests).
 
 | Suite | Tests | Coverage |
 | :--- | :---: | :--- |
 | `tests/unit/test_state.py` | 4 | Atomic `sync_version` persistence, document CRUD, dedupe hash/status lookups, job warning serialization. |
-| `tests/unit/test_processing.py` | 5 | Mocked Drive BFS pagination & export/download, `LocalDriveConnector`, PDF/DOCX/TXT/Latin-1/corrupt/locked/scanned/empty/unsupported extraction, chunk overlap & hard-splitting, real sample data check. |
+| `tests/unit/test_processing.py` | 6 | Mocked Drive BFS pagination, full-Drive scan (`folder_id=""`, parent name resolution, `max_files` cap), `LocalDriveConnector`, PDF/DOCX/TXT/Latin-1/corrupt/locked/scanned/empty/unsupported extraction, chunk overlap & hard-splitting, real sample data check. |
 | `tests/unit/test_sync_engine.py` | 5 | Batched L2 embeddings, `InMemoryVectorStore` hybrid scoring & pre-filters, `OpenSearchStore` filter builder & Lucene cosine conversion, 4-pass incremental lifecycle, single-flight lock. |
-| `tests/integration/test_api.py` | 4 | Dashboard & health, `422`/`404`/`400`/`503` error paths, async `202` + `?wait=true` sync, Tier-2 cache hit & filter parity, invalidation on update, LRU eviction & model refusal. |
+| `tests/integration/test_api.py` | 5 | Dashboard & health, `422`/`404`/`400`/`503` error paths, OAuth 2.0 status/login/callback/disconnect (CSRF state, `0600` token persistence), async `202` + `?wait=true` sync, Tier-2 cache hit & filter parity, invalidation on update, LRU eviction & model refusal. |
 | `tests/test_end_to_end.py` | 2 | Full 6-step Exceptional-tier lifecycle (sync, pre-filtering, caching, refusal, no-op sync, update invalidation, deletion cleanup) against **both** a self-contained synthetic Drive corpus and real `sample_data/` when present. |
 
 ---

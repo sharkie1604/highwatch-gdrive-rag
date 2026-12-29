@@ -1,14 +1,24 @@
+import os
+import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
 from api import config as C
-from connectors.gdrive import get_connector
+from connectors.gdrive import (
+    build_oauth_flow,
+    get_connector,
+    load_oauth_credentials,
+    resolve_auth_mode,
+    save_oauth_credentials,
+)
 from connectors.state import StateStore
 from connectors.sync_engine import SyncEngine
 from embedding.client import LLMServiceError
@@ -18,6 +28,7 @@ from search.rag import RAGEngine
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
+_OAUTH_STATE_TTL_SECONDS = 600.0
 
 
 @dataclass
@@ -60,6 +71,31 @@ def _ensure_sync_engine(rt: RuntimeContainer) -> SyncEngine:
             vector_store=rt.vector_store,
         )
     return rt.sync_engine
+
+
+def _get_oauth_states(fastapi_app: FastAPI) -> Dict[str, Dict[str, Any]]:
+    states: Optional[Dict[str, Dict[str, Any]]] = getattr(
+        fastapi_app.state, "oauth_states", None
+    )
+    if states is None:
+        states = {}
+        fastapi_app.state.oauth_states = states
+    now = time.time()
+    expired = [
+        k
+        for k, entry in states.items()
+        if not isinstance(entry, dict)
+        or now - float(entry.get("created_at", 0.0)) > _OAUTH_STATE_TTL_SECONDS
+    ]
+    for k in expired:
+        states.pop(k, None)
+    return states
+
+
+def _reset_sync_engine(fastapi_app: FastAPI) -> None:
+    rt: Optional[RuntimeContainer] = getattr(fastapi_app.state, "runtime", None)
+    if rt is not None:
+        rt.sync_engine = None
 
 
 class AskRequest(BaseModel):
@@ -130,6 +166,128 @@ def health() -> Dict[str, Any]:
         "cache": rt.cache.stats(),
         "fake_models": C.FAKE_MODELS,
     }
+
+
+@app.get("/auth/google/status")
+def auth_google_status() -> Dict[str, Any]:
+    local_mode = bool(C.LOCAL_DRIVE_DIR)
+    oauth_client_configured = bool(
+        C.GDRIVE_OAUTH_CLIENT_FILE and os.path.isfile(C.GDRIVE_OAUTH_CLIENT_FILE)
+    )
+    sa_configured = bool(
+        C.GDRIVE_SERVICE_ACCOUNT_FILE and os.path.isfile(C.GDRIVE_SERVICE_ACCOUNT_FILE)
+    )
+    auth_mode = resolve_auth_mode()
+    if local_mode:
+        connected = True
+    elif auth_mode == "oauth":
+        connected = load_oauth_credentials(C.GDRIVE_TOKEN_FILE) is not None
+    elif auth_mode == "service_account":
+        connected = sa_configured
+    else:
+        connected = False
+
+    folder_scope = C.GDRIVE_FOLDER_ID if C.GDRIVE_FOLDER_ID else "entire_drive"
+    return {
+        "local_mode": local_mode,
+        "auth_mode": auth_mode,
+        "connected": connected,
+        "oauth_client_configured": oauth_client_configured,
+        "service_account_configured": sa_configured,
+        "folder_scope": folder_scope,
+    }
+
+
+@app.get("/auth/google/login")
+def auth_google_login() -> RedirectResponse:
+    if not C.GDRIVE_OAUTH_CLIENT_FILE or not os.path.isfile(C.GDRIVE_OAUTH_CLIENT_FILE):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Missing OAuth client file at credentials/oauth_client.json. "
+                "Download it from Google Cloud Console first."
+            ),
+        )
+    state = secrets.token_urlsafe(24)
+    flow = build_oauth_flow(
+        C.GDRIVE_OAUTH_CLIENT_FILE,
+        C.OAUTH_REDIRECT_URI,
+        state=state,
+    )
+    auth_url, _ = flow.authorization_url(
+        access_type="offline",
+        prompt="consent",
+    )
+    # Persist PKCE code_verifier generated during authorization_url().
+    _get_oauth_states(app)[state] = {
+        "created_at": time.time(),
+        "code_verifier": getattr(flow, "code_verifier", None),
+    }
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@app.get("/auth/google/callback")
+def auth_google_callback(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+) -> RedirectResponse:
+    if error:
+        return RedirectResponse(
+            url=f"/?auth_error={quote(error, safe='')}", status_code=302
+        )
+
+    states = _get_oauth_states(app)
+    entry = states.pop(state, None) if state else None
+    if (
+        not isinstance(entry, dict)
+        or time.time() - float(entry.get("created_at", 0.0)) > _OAUTH_STATE_TTL_SECONDS
+    ):
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
+
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing OAuth authorization code.")
+    if not C.GDRIVE_OAUTH_CLIENT_FILE or not os.path.isfile(C.GDRIVE_OAUTH_CLIENT_FILE):
+        raise HTTPException(
+            status_code=400,
+            detail="Missing OAuth client file at credentials/oauth_client.json.",
+        )
+
+    try:
+        os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
+        flow = build_oauth_flow(
+            C.GDRIVE_OAUTH_CLIENT_FILE,
+            C.OAUTH_REDIRECT_URI,
+            state=state,
+        )
+        flow.code_verifier = entry.get("code_verifier")
+        # Pass code directly so http://localhost works without InsecureTransportError.
+        flow.fetch_token(code=code)
+        granted_scopes = flow.credentials.scopes
+        if granted_scopes and "https://www.googleapis.com/auth/drive.readonly" not in granted_scopes:
+            return RedirectResponse(
+                url=(
+                    "/?auth_error="
+                    + quote("Google Drive read-only permission was not granted.", safe="")
+                ),
+                status_code=302,
+            )
+        save_oauth_credentials(flow.credentials, C.GDRIVE_TOKEN_FILE)
+    except Exception as exc:
+        return RedirectResponse(
+            url=f"/?auth_error={quote(str(exc), safe='')}", status_code=302
+        )
+
+    _reset_sync_engine(app)
+    return RedirectResponse(url="/?auth=connected", status_code=302)
+
+
+@app.post("/auth/google/disconnect")
+def auth_google_disconnect() -> Dict[str, Any]:
+    if C.GDRIVE_TOKEN_FILE and os.path.isfile(C.GDRIVE_TOKEN_FILE):
+        os.unlink(C.GDRIVE_TOKEN_FILE)
+    _reset_sync_engine(app)
+    return {"connected": False, "message": "Google Drive disconnected."}
 
 
 @app.post("/sync-drive")

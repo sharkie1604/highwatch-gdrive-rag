@@ -44,7 +44,22 @@ def _get_extensions(name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
     return tuple(items) if items else default
 
 
+# OpenSearch & Storage (declared before GDRIVE_TOKEN_FILE fallback uses DATA_DIR)
+DATA_DIR: str = os.getenv("DATA_DIR", "data")
+STATE_DB_PATH: str = os.getenv("STATE_DB_PATH", os.path.join(DATA_DIR, "state.db"))
+
 # Google Drive / Source
+GDRIVE_AUTH_MODE: str = os.getenv("GDRIVE_AUTH_MODE", "auto").strip().lower()
+GDRIVE_OAUTH_CLIENT_FILE: str = os.getenv(
+    "GDRIVE_OAUTH_CLIENT_FILE", "credentials/oauth_client.json"
+)
+GDRIVE_TOKEN_FILE: str = os.getenv(
+    "GDRIVE_TOKEN_FILE", os.path.join(DATA_DIR, "gdrive_token.json")
+)
+OAUTH_REDIRECT_URI: str = os.getenv(
+    "OAUTH_REDIRECT_URI", "http://localhost:8000/auth/google/callback"
+)
+GDRIVE_MAX_FILES: int = _get_int("GDRIVE_MAX_FILES", 200)
 GDRIVE_SERVICE_ACCOUNT_FILE: str = os.getenv(
     "GDRIVE_SERVICE_ACCOUNT_FILE", "credentials/service_account.json"
 )
@@ -62,12 +77,10 @@ EMBED_DIM: int = _get_int("EMBED_DIM", 768)
 EMBED_BATCH_SIZE: int = _get_int("EMBED_BATCH_SIZE", 16)
 FAKE_MODELS: bool = _get_bool("FAKE_MODELS", False)
 
-# OpenSearch & Storage
+# OpenSearch
 OPENSEARCH_URL: str = os.getenv("OPENSEARCH_URL", "http://localhost:9200").rstrip("/")
 OPENSEARCH_INDEX: str = os.getenv("OPENSEARCH_INDEX", "highwatch_chunks")
 USE_MEMORY_STORE: bool = _get_bool("USE_MEMORY_STORE", False)
-DATA_DIR: str = os.getenv("DATA_DIR", "data")
-STATE_DB_PATH: str = os.getenv("STATE_DB_PATH", os.path.join(DATA_DIR, "state.db"))
 
 # Chunking, Retrieval, Sync & Caching
 CHUNK_TARGET_WORDS: int = _get_int("CHUNK_TARGET_WORDS", 180)

@@ -377,3 +377,93 @@ def test_real_nimbus_sample_data_pipeline() -> None:
     res_dup = extract_text(connector.download_file(dup), dup.file_name, dup.mime_type)
     assert res_sop.status == "ok" and res_dup.status == "ok"
     assert res_sop.content_hash == res_dup.content_hash
+
+
+def test_gdrive_connector_full_drive_scan_and_max_files() -> None:
+    folder_q = f"mimeType = '{GOOGLE_FOLDER_MIME}' and trashed = false"
+    file_q = f"mimeType != '{GOOGLE_FOLDER_MIME}' and trashed = false"
+    pages = {
+        f"{folder_q}|": {
+            "nextPageToken": "fp-2",
+            "files": [
+                {"id": "fid-pol", "name": "Policies", "parents": ["root"]},
+                {"id": "fid-arc", "name": "Archive", "parents": ["root"]},
+            ],
+        },
+        f"{folder_q}|fp-2": {
+            "files": [
+                {"id": "fid-res", "name": "Restricted", "parents": ["root"]},
+            ]
+        },
+        f"{file_q}|": {
+            "nextPageToken": "dp-2",
+            "files": [
+                {
+                    "id": "f1",
+                    "name": "Refund_Policy.pdf",
+                    "mimeType": "application/pdf",
+                    "modifiedTime": "2026-01-01T00:00:00Z",
+                    "size": "1200",
+                    "parents": ["fid-pol"],
+                },
+                {
+                    "id": "f2",
+                    "name": "Refund_Policy_2024.pdf",
+                    "mimeType": "application/pdf",
+                    "modifiedTime": "2025-01-01T00:00:00Z",
+                    "size": "1000",
+                    "parents": ["fid-arc"],
+                },
+            ],
+        },
+        f"{file_q}|dp-2": {
+            "files": [
+                {
+                    "id": "f3",
+                    "name": "Leadership_Compensation.txt",
+                    "mimeType": "text/plain",
+                    "modifiedTime": "2026-02-01T00:00:00Z",
+                    "size": "300",
+                    "parents": ["fid-res"],
+                },
+                {
+                    "id": "f4",
+                    "name": "Root_Notes.txt",
+                    "mimeType": "text/plain",
+                    "modifiedTime": "2026-02-02T00:00:00Z",
+                    "size": "150",
+                    "parents": ["unknown-root"],
+                },
+            ]
+        },
+    }
+
+    fake_service = _make_fake_drive_service(pages)
+    connector = GoogleDriveConnector(
+        credentials=MagicMock(),
+        folder_id="",
+        max_files=10,
+        service_factory=lambda: fake_service,
+    )
+    files = connector.list_files()
+    assert [(f.folder, f.file_name, f.doc_id) for f in files] == [
+        ("", "Root_Notes.txt", "f4"),
+        ("Archive", "Refund_Policy_2024.pdf", "f2"),
+        ("Policies", "Refund_Policy.pdf", "f1"),
+        ("Restricted", "Leadership_Compensation.txt", "f3"),
+    ]
+
+    # Verify max_files cap stops pagination cleanly
+    capped_service = _make_fake_drive_service(pages)
+    capped_connector = GoogleDriveConnector(
+        credentials=MagicMock(),
+        folder_id="",
+        max_files=2,
+        service_factory=lambda: capped_service,
+    )
+    capped_files = capped_connector.list_files()
+    assert len(capped_files) == 2
+    assert [(f.folder, f.file_name) for f in capped_files] == [
+        ("Archive", "Refund_Policy_2024.pdf"),
+        ("Policies", "Refund_Policy.pdf"),
+    ]

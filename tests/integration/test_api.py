@@ -73,6 +73,9 @@ def test_dashboard_health_and_error_routes(
     monkeypatch.setattr(C, "MIN_SCORE", 0.25)
     monkeypatch.setattr(C, "STATE_DB_PATH", str(tmp_path / "empty.db"))
     monkeypatch.setattr(C, "LOCAL_DRIVE_DIR", "")
+    monkeypatch.setattr(C, "GDRIVE_AUTH_MODE", "auto")
+    monkeypatch.setattr(C, "GDRIVE_OAUTH_CLIENT_FILE", str(tmp_path / "missing_oauth.json"))
+    monkeypatch.setattr(C, "GDRIVE_TOKEN_FILE", str(tmp_path / "missing_token.json"))
     monkeypatch.setattr(C, "GDRIVE_SERVICE_ACCOUNT_FILE", str(tmp_path / "missing.json"))
     monkeypatch.setattr(C, "GDRIVE_FOLDER_ID", "")
 
@@ -316,3 +319,150 @@ def test_rag_cache_lru_and_model_refusal(
         assert cache.get_embedding("q3") is not None
     finally:
         state.close()
+
+
+def test_oauth_status_login_callback_and_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import stat
+    from unittest.mock import MagicMock
+    from urllib.parse import parse_qs, urlparse
+
+    client_file = tmp_path / "oauth_client.json"
+    token_file = tmp_path / "data" / "gdrive_token.json"
+    missing_sa = tmp_path / "missing_sa.json"
+
+    monkeypatch.setattr(C, "LOCAL_DRIVE_DIR", "")
+    monkeypatch.setattr(C, "GDRIVE_AUTH_MODE", "auto")
+    monkeypatch.setattr(C, "GDRIVE_OAUTH_CLIENT_FILE", str(client_file))
+    monkeypatch.setattr(C, "GDRIVE_TOKEN_FILE", str(token_file))
+    monkeypatch.setattr(C, "GDRIVE_SERVICE_ACCOUNT_FILE", str(missing_sa))
+    monkeypatch.setattr(C, "GDRIVE_FOLDER_ID", "")
+    monkeypatch.setattr(C, "USE_MEMORY_STORE", True)
+    monkeypatch.setattr(C, "STATE_DB_PATH", str(tmp_path / "oauth_state.db"))
+
+    # Clear leftover CSRF states
+    main.app.state.oauth_states = {}
+
+    with TestClient(main.app) as client:
+        # Unconfigured status & 400 when oauth_client.json is missing
+        r_status0 = client.get("/auth/google/status")
+        assert r_status0.status_code == 200
+        assert r_status0.json() == {
+            "local_mode": False,
+            "auth_mode": "unconfigured",
+            "connected": False,
+            "oauth_client_configured": False,
+            "service_account_configured": False,
+            "folder_scope": "entire_drive",
+        }
+        assert client.get("/auth/google/login", follow_redirects=False).status_code == 400
+
+        # Create dummy oauth_client.json and mock Google OAuth Flow
+        client_file.write_text(json.dumps({"installed": {"client_id": "cid"}}), encoding="utf-8")
+
+        fake_creds = MagicMock()
+        fake_creds.scopes = [
+            "https://www.googleapis.com/auth/drive.readonly",
+            "openid",
+        ]
+        fake_creds.to_json.return_value = json.dumps(
+            {
+                "token": "fake-access-token",
+                "refresh_token": "fake-refresh-token",
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "scopes": ["https://www.googleapis.com/auth/drive.readonly", "openid"],
+                "expiry": "2099-01-01T00:00:00Z",
+            }
+        )
+
+        captured_verifiers: list = []
+
+        def fake_build_flow(cf: str, redirect_uri: str, state: str = None) -> MagicMock:
+            fl = MagicMock()
+            fl.code_verifier = None
+
+            def fake_auth_url(**kwargs: object) -> tuple:
+                assert "include_granted_scopes" not in kwargs
+                fl.code_verifier = "pkce-verifier-xyz"
+                return (
+                    f"https://accounts.google.com/o/oauth2/auth?state={state}",
+                    state,
+                )
+
+            def fake_fetch_token(code: str = None) -> None:
+                import os
+
+                assert os.environ.get("OAUTHLIB_RELAX_TOKEN_SCOPE") == "1"
+                captured_verifiers.append((code, fl.code_verifier))
+
+            fl.authorization_url.side_effect = fake_auth_url
+            fl.fetch_token.side_effect = fake_fetch_token
+            fl.credentials = fake_creds
+            return fl
+
+        monkeypatch.setattr(main, "build_oauth_flow", fake_build_flow)
+
+        # Status now sees oauth client configured (still disconnected)
+        r_status1 = client.get("/auth/google/status")
+        assert r_status1.status_code == 200
+        assert r_status1.json()["auth_mode"] == "oauth"
+        assert r_status1.json()["oauth_client_configured"] is True
+        assert r_status1.json()["connected"] is False
+
+        # Login redirects to Google with CSRF state and saves PKCE code_verifier
+        r_login = client.get("/auth/google/login", follow_redirects=False)
+        assert r_login.status_code == 302
+        auth_loc = r_login.headers["location"]
+        assert auth_loc.startswith("https://accounts.google.com/")
+        issued_state = parse_qs(urlparse(auth_loc).query)["state"][0]
+        assert issued_state in main.app.state.oauth_states
+        assert main.app.state.oauth_states[issued_state]["code_verifier"] == "pkce-verifier-xyz"
+
+        # Callback rejects invalid CSRF state
+        r_bad = client.get(
+            "/auth/google/callback?code=abc&state=wrong-state",
+            follow_redirects=False,
+        )
+        assert r_bad.status_code == 400
+
+        # Callback handles user denial cleanly
+        r_denied = client.get(
+            "/auth/google/callback?error=access_denied",
+            follow_redirects=False,
+        )
+        assert r_denied.status_code == 302
+        assert r_denied.headers["location"] == "/?auth_error=access_denied"
+
+        # Valid callback restores PKCE code_verifier, saves token (0o600), and redirects
+        r_cb = client.get(
+            f"/auth/google/callback?code=valid-code&state={issued_state}",
+            follow_redirects=False,
+        )
+        assert r_cb.status_code == 302
+        assert r_cb.headers["location"] == "/?auth=connected"
+        assert captured_verifiers == [("valid-code", "pkce-verifier-xyz")]
+        assert token_file.is_file()
+        file_mode = stat.S_IMODE(token_file.stat().st_mode)
+        assert file_mode == 0o600
+        assert issued_state not in main.app.state.oauth_states
+
+        # Status reports connected via OAuth
+        r_status2 = client.get("/auth/google/status")
+        assert r_status2.status_code == 200
+        assert r_status2.json()["connected"] is True
+        assert r_status2.json()["auth_mode"] == "oauth"
+
+        # Disconnect deletes token file and resets status
+        r_disc = client.post("/auth/google/disconnect")
+        assert r_disc.status_code == 200
+        assert r_disc.json()["connected"] is False
+        assert not token_file.exists()
+
+        r_status3 = client.get("/auth/google/status")
+        assert r_status3.status_code == 200
+        assert r_status3.json()["connected"] is False
+

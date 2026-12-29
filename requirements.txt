@@ -7,6 +7,7 @@ pymupdf
 python-docx
 google-api-python-client
 google-auth
+google-auth-oauthlib
 opensearch-py
 python-dotenv
 pytest
